@@ -1,0 +1,143 @@
+#pragma kernel CSMain
+
+RWTexture2D<float4> Result;
+
+float4x4 _CameraToWorld;
+float4x4 _CameraInverseProjection;
+
+struct Sphere {
+	float3 position;
+	float3 color;
+	float radius;
+};
+
+int _BufferSize;
+StructuredBuffer<Sphere> _Spheres;
+int _GroundYPos;
+int _LightBounces;
+float3 _Specular;
+
+struct Ray
+{
+	float3 origin;
+	float3 direction;
+	float3 energy;
+};
+
+
+struct RayHit{
+	float3 position;
+	float distance;
+	float3 normal;
+	float3 color;
+};
+
+
+Ray CreateRay(float3 origin, float3 dir){
+	Ray ray;
+	ray.origin = origin;
+	ray.direction = dir;
+	ray.energy = float3(1.0, 1.0, 1.0);
+	return ray;
+}
+
+Ray CreateCameraRay(float2 uv)
+{
+	float3 origin = mul(_CameraToWorld, float4(0.0, 0.0, 0.0, 1.0)).xyz;
+
+	float3 direction = mul(_CameraInverseProjection, float4(uv, 0.0, 1.0)).xyz;
+
+	direction = mul(_CameraToWorld, float4(direction, 0.0)).xyz;
+	direction = normalize(direction);
+
+	return CreateRay(origin, direction);
+}
+
+RayHit CreateRayHit()
+{
+	RayHit hit;
+	hit.position = float3(0.0, 0.0, 0.0);
+	hit.distance = 1.#INF;
+	hit.normal = float3(0.0, 0.0, 0.0);
+	hit.color = float3(0.0, 0.0, 0.0);
+	return hit;
+}
+
+void IntersectSphere(Ray ray, inout RayHit bestHit, int sphereIndex)
+{
+	Sphere sphere = _Spheres[sphereIndex];
+	float3 d = ray.origin - sphere.position;
+	float p1 = -dot(ray.direction, d);
+	float p2sqr = p1 * p1 - dot(d, d) + sphere.radius * sphere.radius;
+	if (p2sqr < 0) return;
+	float p2 = sqrt(p2sqr);
+	float t = p1 - p2 > 0 ? p1 - p2 : p1 + p2;
+	if (t > 0 && t < bestHit.distance){
+		bestHit.distance = t;
+		bestHit.position = ray.origin + t * ray.direction;
+		bestHit.normal = normalize(bestHit.position - sphere.position);
+		bestHit.color = sphere.color * abs(dot(bestHit.normal, ray.direction));
+	}
+
+}
+
+float len(float3 a){
+	return sqrt(dot(a, a));
+}
+
+void IntersectGround(Ray ray, inout RayHit bestHit){
+	if (ray.direction.y == 0) return; //Check if ray is directed at ground
+	float dst = (_GroundYPos-ray.origin.y) / ray.direction.y;
+	if(dst > 0 && dst < bestHit.distance){
+		bestHit.distance = dst;
+		bestHit.position = ray.origin + ray.direction * dst;
+		bestHit.normal = float3(0.0, 1.0, 0.0);
+		bestHit.color = float3(0.4, 0.5, 0.4);
+	}
+}
+
+RayHit Trace(Ray ray)
+{
+	RayHit bestHit = CreateRayHit();
+	IntersectGround(ray, bestHit);	
+	for (int i = 0; i < _BufferSize; i++)
+		IntersectSphere(ray, bestHit, i);
+	return bestHit;
+}
+
+float3 Shade(inout Ray ray, RayHit hit)
+{
+	if (hit.distance < 1.#INF)
+	{
+		float3 specular = float3(1, 1, 1) * _Specular;
+		ray.origin = hit.position + hit.normal *0.001;
+		ray.direction = reflect(ray.direction, hit.normal);
+		ray.energy *= specular;
+		return hit.color;
+	} else {
+		ray.energy = 0.0;
+		return lerp( float3(0.2, 0.5, 0.9), float3(0.15, 0.3, 1.0), ray.direction.y*2);
+	}
+}
+
+[numthreads(8,8,1)]
+void CSMain (uint3 id : SV_DispatchThreadID)
+{
+	uint width, height;
+	Result.GetDimensions(width, height);
+
+	float2 uv = float2((id.xy + float2(0.5, 0.5)) / float2(width, height) * 2.0 - 1.0);
+
+	Ray ray = CreateCameraRay(uv);
+	float3 result = float3(0,0,0);
+
+	for (int i = 0; i < _LightBounces; i++){
+		RayHit hit = Trace(ray);
+		result += ray.energy * Shade(ray, hit);
+
+		if(!any(ray.energy)){
+			break;
+		}
+	}
+    Result[id.xy] = float4(result, 1.0);
+}

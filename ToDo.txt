@@ -1,0 +1,2 @@
+2. Add lights
+7. Simulate some kind of collision / interaction
